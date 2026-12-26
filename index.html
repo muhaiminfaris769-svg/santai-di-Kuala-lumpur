@@ -17,6 +17,10 @@ button.ui.on{background:#f2b705;color:#10365c}
 #speed{top:calc(10px + env(safe-area-inset-top));left:10px;padding:8px 14px}
 #go{top:calc(10px + env(safe-area-inset-top));right:10px;padding:8px}
 #msg{top:45%;left:50%;transform:translate(-50%,-50%);padding:12px 18px;white-space:nowrap}
+.ui.cam{right:10px;width:48px;height:48px;font-size:22px;touch-action:none}
+#zin{top:70px}#zout{top:126px}#reset{top:182px}#free{top:238px}
+#free{padding:3px}#free svg{display:block;margin:auto}
+#free.on{background:#f2b705;color:#10365c}
 </style>
 </head>
 <body>
@@ -28,6 +32,11 @@ button.ui.on{background:#f2b705;color:#10365c}
   <option value="101.7113,3.1468">Bukit Bintang</option>
   <option value="101.6869,3.1343">KL Sentral</option>
 </select>
+<button id="zin" class="ui cam">+</button><button id="zout" class="ui cam">−</button>
+<button id="reset" class="ui cam" aria-label="Kamera belakang kereta">⟲</button>
+<button id="free" class="ui cam" aria-label="Kamera bebas"><svg viewBox="0 0 48 48" width="36" height="36" fill="currentColor">
+<path d="M6 14h9l4-6h10l4 6h9a3 3 0 0 1 3 3v20a3 3 0 0 1-3 3H6a3 3 0 0 1-3-3V17a3 3 0 0 1 3-3z"/>
+<circle cx="24" cy="27" r="9" fill="#10365c"/><circle cx="24" cy="27" r="5" fill="#8fd3e8"/></svg></button>
 <div id="msg" class="ui">Memuatkan peta…</div>
 <button id="L" class="ui">◀</button><button id="R" class="ui">▶</button>
 <button id="B" class="ui">▼</button><button id="G" class="ui">▲</button>
@@ -82,17 +91,23 @@ function snapToRoad() {
   if (spot) { pos = spot; heading = dir; }
 }
 
+let roads = [];
 function hit(p) {
-  return map.queryRenderedFeatures(map.project(p), {layers:['hit']}).length > 0;
+  const pt = map.project(p);
+  // Jalan yang melalui bawah bangunan tetap boleh dilalui
+  return map.queryRenderedFeatures(pt, {layers:['hit']}).length > 0 &&
+         map.queryRenderedFeatures(pt, {layers: roads}).length === 0;
 }
 
 function draw() {
-  map.jumpTo({center: pos, bearing: heading, padding: {top: innerHeight * 0.3}});
+  if (!free) map.jumpTo({center: pos, bearing: heading + cam.yaw, pitch: cam.pitch,
+    zoom: cam.zoom, padding: {top: innerHeight * 0.3}});
   map.getSource('car').setData(car());
 }
 
 function spawn() {
   ready = false; v = 0;
+  setFree(false); cam.yaw = 0;
   $('msg').hidden = false;
   map.jumpTo({center: pos, padding: {top: 0}});
   map.once('idle', () => { snapToRoad(); draw(); ready = true; $('msg').hidden = true; });
@@ -177,7 +192,10 @@ function addBuildings() {
 
 map.on('load', () => {
   addBuildings();
+  roads = map.getStyle().layers.filter(l => l.type === 'line' && l['source-layer'] === 'transportation'
+    && !/tunnel|rail|path|pedestrian/.test(l.id)).map(l => l.id);
   map.addLayer({id:'hit', type:'fill', source:'openmaptiles', 'source-layer':'building',
+    filter: ['==', ['coalesce', ['get','render_min_height'], 0], 0],
     paint:{'fill-opacity': 0.01}});
   map.addSource('car', {type:'geojson', data: car()});
   map.addLayer({id:'car', type:'fill-extrusion', source:'car', paint:{
@@ -190,7 +208,7 @@ map.on('load', () => {
 
 function loop(t) {
   const dt = Math.min((t - last) / 1000, 0.05); last = t;
-  if (ready) {
+  if (ready && !free) {
     if (key.G) v += 9 * dt;                       // minyak
     if (key.B) v -= (v > 0 ? 20 : 5) * dt;        // brek / undur
     if (!key.G && !key.B) v *= 1 - 0.8 * dt;      // geseran
@@ -208,6 +226,60 @@ function loop(t) {
   }
   requestAnimationFrame(loop);
 }
+
+// ===== Kamera =====
+const cam = {yaw: 0, pitch: 68, zoom: 18.8};
+let free = false;
+const clamp = (x, a, b) => Math.max(a, Math.min(b, x));
+
+function setFree(on) {
+  if (free === on) return;
+  free = on; v = 0;
+  $('speed').textContent = '0 km/j';
+  $('free').classList.toggle('on', on);
+  for (const id in key) { key[id] = false; $(id).classList.remove('on'); $(id).hidden = on; }
+  if (on) map.jumpTo({center: pos, zoom: 16.5, pitch: 60, padding: {top: 0}});
+}
+function zoomBy(d) {
+  if (free) map.jumpTo({zoom: clamp(map.getZoom() + d, 15, 19.5)});
+  else cam.zoom = clamp(cam.zoom + d, 16.5, 20);
+}
+function turnBy(deg, tilt) {
+  if (free) map.jumpTo({bearing: map.getBearing() + deg, pitch: clamp(map.getPitch() + tilt, 0, 75)});
+  else { cam.yaw = (cam.yaw + deg) % 360; cam.pitch = clamp(cam.pitch + tilt, 30, 75); }
+}
+
+// Gerak isyarat pada peta: 1 jari pusing/alih, 2 jari zoom dan pusing
+const fingers = new Map(), area = $('map');
+area.onpointerdown = e => {
+  area.setPointerCapture(e.pointerId);
+  fingers.set(e.pointerId, {x: e.clientX, y: e.clientY});
+};
+area.onpointerup = area.onpointercancel = area.onlostpointercapture = e => fingers.delete(e.pointerId);
+area.onpointermove = e => {
+  const f = fingers.get(e.pointerId);
+  if (!f || !ready) return;
+  const two = () => {
+    const [a, b] = [...fingers.values()];
+    return {d: Math.hypot(b.x-a.x, b.y-a.y), a: Math.atan2(b.y-a.y, b.x-a.x) * 180 / Math.PI, y: (a.y+b.y)/2};
+  };
+  const old = {x: f.x, y: f.y}, p = fingers.size === 2 ? two() : null;
+  f.x = e.clientX; f.y = e.clientY;
+  const dx = f.x - old.x, dy = f.y - old.y;
+  if (p) {
+    const n = two();
+    if (p.d > 10 && n.d > 10) zoomBy(Math.log2(n.d / p.d));
+    turnBy(-((n.a - p.a + 540) % 360 - 180), -(n.y - p.y) * 0.3);
+  } else if (fingers.size === 1) {
+    if (free) map.panBy([-dx, -dy], {duration: 0});
+    else turnBy(-dx * 0.4, -dy * 0.3);
+  }
+};
+area.oncontextmenu = e => e.preventDefault();
+$('zin').onclick = () => zoomBy(0.4);
+$('zout').onclick = () => zoomBy(-0.4);
+$('reset').onclick = () => { setFree(false); cam.yaw = 0; cam.pitch = 68; cam.zoom = 18.8; };
+$('free').onclick = () => setFree(!free);
 
 for (const id in key) {
   const el = $(id);
