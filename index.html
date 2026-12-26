@@ -1,0 +1,147 @@
+<!DOCTYPE html>
+<html lang="ms">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no,viewport-fit=cover">
+<title>Pusing Lumpur</title>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/maplibre-gl@4.7.1/dist/maplibre-gl.css">
+<script src="https://cdn.jsdelivr.net/npm/maplibre-gl@4.7.1/dist/maplibre-gl.js"></script>
+<style>
+html,body,#map{margin:0;height:100%;overflow:hidden;font-family:system-ui,sans-serif}
+body{touch-action:none;user-select:none;-webkit-user-select:none}
+.ui{position:fixed;z-index:2;background:#10365ce6;color:#fff;border:2px solid #fff;border-radius:14px;font:700 16px system-ui}
+button.ui{width:72px;height:72px;font-size:28px;bottom:calc(36px + env(safe-area-inset-bottom));touch-action:none}
+button.ui.on{background:#f2b705;color:#10365c}
+#L{left:14px}#R{left:98px}#B{right:98px}#G{right:14px}
+#speed{top:calc(10px + env(safe-area-inset-top));left:10px;padding:8px 14px}
+#go{top:calc(10px + env(safe-area-inset-top));right:10px;padding:8px}
+#msg{top:45%;left:50%;transform:translate(-50%,-50%);padding:12px 18px;white-space:nowrap}
+</style>
+</head>
+<body>
+<div id="map"></div>
+<div id="speed" class="ui">0 km/j</div>
+<select id="go" class="ui">
+  <option value="101.7118,3.1588">KLCC</option>
+  <option value="101.6958,3.1486">Dataran Merdeka</option>
+  <option value="101.7113,3.1468">Bukit Bintang</option>
+  <option value="101.6869,3.1343">KL Sentral</option>
+</select>
+<div id="msg" class="ui">Memuatkan peta…</div>
+<button id="L" class="ui">◀</button><button id="R" class="ui">▶</button>
+<button id="B" class="ui">▼</button><button id="G" class="ui">▲</button>
+<script>
+const $ = id => document.getElementById(id);
+let pos = [101.7118, 3.1588], heading = 90, v = 0, ready = false, last = 0;
+const key = {L:false, R:false, G:false, B:false};
+
+const map = new maplibregl.Map({
+  container: 'map', style: 'https://tiles.openfreemap.org/styles/liberty',
+  center: pos, zoom: 18.8, pitch: 68, maxPitch: 75, bearing: heading,
+  interactive: false, pixelRatio: Math.min(devicePixelRatio, 1.5)
+});
+
+// Tukar meter (ke depan, ke kanan) kepada koordinat
+function offset(f, r) {
+  const h = heading * Math.PI / 180;
+  const x = f * Math.sin(h) + r * Math.cos(h);
+  const y = f * Math.cos(h) - r * Math.sin(h);
+  return [pos[0] + x / (111320 * Math.cos(pos[1] * Math.PI / 180)), pos[1] + y / 110574];
+}
+
+// Kereta 3D dibina daripada kotak
+function box(f1, f2, w, base, top, color) {
+  const p = [offset(f1,-w), offset(f2,-w), offset(f2,w), offset(f1,w), offset(f1,-w)];
+  return {type:'Feature', properties:{base, top, color}, geometry:{type:'Polygon', coordinates:[p]}};
+}
+function car() {
+  return {type:'FeatureCollection', features:[
+    box(-2.2, 2.2, 0.95, 0.3, 1.0, '#e0282e'),
+    box(-1.3, 0.8, 0.85, 1.0, 1.6, '#17263a'),
+    box(2.2, 2.35, 0.8, 0.5, 0.8, '#fff3a0')
+  ]};
+}
+
+// Letak kereta di atas jalan yang paling dekat
+function snapToRoad() {
+  const ok = ['trunk','primary','secondary','tertiary','minor'];
+  const k = Math.cos(pos[1] * Math.PI / 180);
+  let best = Infinity, spot, dir;
+  for (const f of map.querySourceFeatures('openmaptiles', {sourceLayer:'transportation'})) {
+    if (!ok.includes(f.properties.class) || f.properties.brunnel) continue;
+    const g = f.geometry;
+    const lines = g.type === 'LineString' ? [g.coordinates] : g.type === 'MultiLineString' ? g.coordinates : [];
+    for (const line of lines) for (let i = 0; i < line.length - 1; i++) {
+      const a = line[i], b = line[i+1];
+      const m = [(a[0]+b[0])/2, (a[1]+b[1])/2];
+      const d = Math.hypot((m[0]-pos[0])*k, m[1]-pos[1]);
+      if (d < best) { best = d; spot = m; dir = Math.atan2((b[0]-a[0])*k, b[1]-a[1]) * 180 / Math.PI; }
+    }
+  }
+  if (spot) { pos = spot; heading = dir; }
+}
+
+function hit(p) {
+  return map.queryRenderedFeatures(map.project(p), {layers:['hit']}).length > 0;
+}
+
+function draw() {
+  map.jumpTo({center: pos, bearing: heading, padding: {top: innerHeight * 0.3}});
+  map.getSource('car').setData(car());
+}
+
+function spawn() {
+  ready = false; v = 0;
+  $('msg').hidden = false;
+  map.jumpTo({center: pos, padding: {top: 0}});
+  map.once('idle', () => { snapToRoad(); draw(); ready = true; $('msg').hidden = true; });
+  map.triggerRepaint();
+}
+
+map.on('load', () => {
+  map.addLayer({id:'hit', type:'fill', source:'openmaptiles', 'source-layer':'building',
+    paint:{'fill-opacity': 0.01}});
+  map.addSource('car', {type:'geojson', data: car()});
+  map.addLayer({id:'car', type:'fill-extrusion', source:'car', paint:{
+    'fill-extrusion-color':['get','color'],
+    'fill-extrusion-base':['get','base'],
+    'fill-extrusion-height':['get','top']}});
+  spawn();
+  requestAnimationFrame(loop);
+});
+
+function loop(t) {
+  const dt = Math.min((t - last) / 1000, 0.05); last = t;
+  if (ready) {
+    if (key.G) v += 9 * dt;                       // minyak
+    if (key.B) v -= (v > 0 ? 20 : 5) * dt;        // brek / undur
+    if (!key.G && !key.B) v *= 1 - 0.8 * dt;      // geseran
+    v = Math.max(-6, Math.min(33, v));            // had ~120 km/j
+    const steer = (key.R ? 1 : 0) - (key.L ? 1 : 0);
+    const turn = steer * Math.min(Math.abs(v) / 6, 1) * 60 * Math.sign(v) * dt;
+    heading = (heading + turn + 360) % 360;
+    if (Math.abs(v) > 0.1) {
+      const d = v * dt, nose = v > 0 ? 2.4 : -2.4;
+      if (hit(offset(nose + d, 0)) && !hit(offset(nose, 0))) v = -v * 0.25;  // langgar
+      else pos = offset(d, 0);
+    }
+    draw();
+    $('speed').textContent = Math.round(Math.abs(v) * 3.6) + ' km/j';
+  }
+  requestAnimationFrame(loop);
+}
+
+for (const id in key) {
+  const el = $(id);
+  const set = on => { key[id] = on; el.classList.toggle('on', on); };
+  el.onpointerdown = e => { el.setPointerCapture(e.pointerId); set(true); };
+  el.onpointerup = el.onpointercancel = el.onlostpointercapture = () => set(false);
+  el.oncontextmenu = e => e.preventDefault();
+}
+const keys = {ArrowLeft:'L', ArrowRight:'R', ArrowUp:'G', ArrowDown:'B'};
+onkeydown = e => { if (keys[e.key]) { key[keys[e.key]] = true; e.preventDefault(); } };
+onkeyup = e => { if (keys[e.key]) key[keys[e.key]] = false; };
+$('go').onchange = e => { pos = e.target.value.split(',').map(Number); spawn(); e.target.blur(); };
+</script>
+</body>
+</html>
