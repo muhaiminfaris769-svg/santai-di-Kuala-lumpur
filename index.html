@@ -1,4 +1,3 @@
-
 <!DOCTYPE html>
 <html lang="ms">
 <head>
@@ -190,10 +189,167 @@ function addBuildings() {
   map.setLight({anchor:'map', position:[1.5, 210, 35], intensity:0.35});
 }
 
+// ===== Jalan raya, parking dan tanda =====
+const W = ['match', ['get','class'], 'motorway',14, 'trunk',13, 'primary',12, 'secondary',10, 'tertiary',8, 'minor',6.5, 4];
+const MAJOR = ['motorway','trunk','primary','secondary'];
+// meter sebenar -> piksel mengikut zoom
+const m = x => ['interpolate', ['exponential',2], ['zoom'], 14, ['*', x, 0.2093], 22, ['*', x, 53.6]];
+const cls = list => ['all', ['match', ['get','class'], list, true, false], ['!=', ['get','brunnel'], 'tunnel']];
+const is = t => ['==', ['get','t'], t];
+
+function icon(name, size, paint) {
+  const c = document.createElement('canvas'); c.width = c.height = size;
+  const g = c.getContext('2d'); paint(g);
+  map.addImage(name, g.getImageData(0,0,size,size), {pixelRatio: 2});
+}
+function sign(name, bg, border, text, color, round) {
+  icon(name, 56, g => {
+    g.beginPath(); round ? g.arc(28,28,24,0,7) : g.rect(4,4,48,48);
+    g.fillStyle = bg; g.fill(); g.lineWidth = 6; g.strokeStyle = border; g.stroke();
+    g.fillStyle = color; g.font = 'bold ' + (text.length > 2 ? 15 : 26) + 'px sans-serif';
+    g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText(text,28,29);
+  });
+}
+
+function addRoads() {
+  icon('asfalt', 64, g => {
+    g.fillStyle = '#2b2d30'; g.fillRect(0,0,64,64);
+    for (let i = 0; i < 900; i++) {
+      g.fillStyle = ['#1d1e20','#393b3f','#46474a'][i % 3];
+      g.fillRect(Math.random()*64, Math.random()*64, 1.5, 1.5);
+    }
+  });
+  icon('anak', 48, g => {
+    g.fillStyle = '#fff'; g.beginPath();
+    [[4,20],[26,20],[26,10],[45,24],[26,38],[26,28],[4,28]].forEach(p => g.lineTo(p[0],p[1])); g.fill();
+  });
+  icon('lampu', 56, g => {
+    g.fillStyle = '#111'; g.fillRect(17,2,22,52);
+    ['#ff3b30','#ffcc00','#34c759'].forEach((c,i) => { g.fillStyle = c; g.beginPath(); g.arc(28,12+i*16,6,0,7); g.fill(); });
+  });
+  sign('stop', '#d21f26', '#fff', 'STOP', '#fff', true);
+  sign('laluan', '#fff', '#d21f26', '▽', '#d21f26', true);
+  sign('park', '#1565c0', '#fff', 'P', '#fff', false);
+
+  map.getStyle().layers.filter(l => /one_?way/.test(l.id)).forEach(l => map.removeLayer(l.id));
+  map.addSource('osm', {type:'geojson', data:{type:'FeatureCollection', features:[]}});
+
+  const line = (id, source, filter, paint) => {
+    const l = {id, type:'line', source, filter, paint, minzoom:14};
+    if (source === 'openmaptiles') l['source-layer'] = 'transportation';
+    map.addLayer(l, 'dinding');
+  };
+  const road = cls(['motorway','trunk','primary','secondary','tertiary','minor','service']);
+  const two = ['all', road, ['!=', ['get','oneway'], 1], ['!=', ['get','oneway'], -1]];
+
+  // Kaki lima dan laluan pejalan kaki
+  line('kakilima', 'openmaptiles', cls(['primary','secondary','tertiary','minor']),
+    {'line-color':'#c4beb3', 'line-width': m(['+', W, 5])});
+  line('laluan', 'openmaptiles', cls(['path']), {'line-color':'#c9a98a', 'line-width': m(2)});
+  // Kawasan parking terbuka (sempadan sebenar OSM)
+  map.addLayer({id:'lot', type:'fill', source:'osm', filter: is('lot'),
+    paint:{'fill-color':'#55585e'}}, 'dinding');
+  line('lot-tepi', 'osm', is('lot'), {'line-color':'#4da3ff', 'line-width': m(0.4)});
+  line('petak', 'osm', is('bay'), {'line-color':'#fff', 'line-width': m(0.12)});
+
+  line('asfalt', 'openmaptiles', road, {'line-pattern':'asfalt', 'line-width': m(W)});
+
+  // Tepi kuning
+  for (const s of [1,-1]) line('kuning'+s, 'openmaptiles', cls(MAJOR),
+    {'line-color':'#f5c518', 'line-width': m(0.18), 'line-offset': m(['*', s, ['-', ['/', W, 2], 0.45]])});
+  // Dua garisan putih di jalan besar dua hala, putus-putus di jalan lain
+  for (const s of [1,-1]) line('tengah'+s, 'openmaptiles', ['all', two, cls(MAJOR)],
+    {'line-color':'#fff', 'line-width': m(0.13), 'line-offset': m(s * 0.15)});
+  line('putus', 'openmaptiles', ['all', two, cls(['tertiary','minor'])],
+    {'line-color':'#fff', 'line-width': m(0.15), 'line-dasharray':[20,30]});
+  line('lorong', 'openmaptiles', ['all', cls(MAJOR), ['==', ['get','oneway'], 1]],
+    {'line-color':'#fff', 'line-width': m(0.15), 'line-dasharray':[20,30]});
+
+  // Parking tepi jalan: petak setiap ~5 m
+  const off = m(['get','off']);
+  line('tepi', 'osm', is('side'), {'line-color':'#4a5f7a', 'line-width': m(2.2), 'line-offset': off});
+  line('tepi-petak', 'osm', is('side'), {'line-color':'#fff', 'line-width': m(2.2), 'line-offset': off,
+    'line-dasharray':[0.06, 2.3]});
+  line('zebra', 'osm', is('zebra'), {'line-color':'#fff', 'line-width': m(3.5), 'line-dasharray':[0.15, 0.15]});
+
+  map.addLayer({id:'arah', type:'symbol', source:'openmaptiles', 'source-layer':'transportation', minzoom:16,
+    filter: ['all', road, ['match', ['get','oneway'], [1,-1], true, false]],
+    layout:{'symbol-placement':'line', 'symbol-spacing':180, 'icon-image':'anak',
+      'icon-rotate':['match', ['get','oneway'], -1, 180, 0],
+      'icon-rotation-alignment':'map', 'icon-pitch-alignment':'map'}});
+  map.addLayer({id:'tanda', type:'symbol', source:'osm', filter: is('sign'), minzoom:16,
+    layout:{'icon-image':['get','icon'], 'icon-anchor':'bottom'}});
+}
+
+// Ambil butiran OpenStreetMap di sekitar pemain (Overpass API)
+let osmAt = null, osmBusy = false, osmWait = 0;
+async function loadOSM() {
+  if (!ready || osmBusy || Date.now() < osmWait) return;
+  const c = free ? map.getCenter().toArray() : pos;
+  if (osmAt && Math.hypot(c[0]-osmAt[0], c[1]-osmAt[1]) * 111000 < 300) return;
+  osmBusy = true; osmWait = Date.now() + 15000;
+  const a = `(around:500,${c[1]},${c[0]})`;
+  const q = `[out:json][timeout:20];(
+    way[amenity=parking][parking!~"underground|multi-storey|rooftop"]${a};
+    way[amenity=parking_space]${a};
+    way[footway=crossing]${a};
+    way[highway][maxspeed]${a};
+    way[highway][~"^parking:"~"lane|street_side|on_kerb|parallel|diagonal|perpendicular"]${a};
+    node[highway~"^(traffic_signals|stop|give_way)$"]${a};
+  );out geom;`;
+  try {
+    const res = await fetch('https://overpass-api.de/api/interpreter',
+      {method:'POST', body: new URLSearchParams({data: q})});
+    if (!res.ok) throw new Error(res.status);
+    map.getSource('osm').setData({type:'FeatureCollection', features: convert((await res.json()).elements)});
+    osmAt = c;
+  } catch (e) {
+    console.warn('Overpass gagal', e); osmWait = Date.now() + 30000;
+  }
+  osmBusy = false;
+}
+
+function convert(elements) {
+  const out = [];
+  const add = (type, coordinates, properties) =>
+    out.push({type:'Feature', properties, geometry:{type, coordinates}});
+  const mark = (p, name) => add('Point', p, {t:'sign', icon:name});
+  const widths = {motorway:14, trunk:13, primary:12, secondary:10, tertiary:8, residential:6.5, unclassified:6.5};
+  for (const e of elements) {
+    const t = e.tags || {};
+    if (e.type === 'node') {
+      mark([e.lon, e.lat], {traffic_signals:'lampu', stop:'stop', give_way:'laluan'}[t.highway]);
+      continue;
+    }
+    if (!e.geometry) continue;
+    const g = e.geometry.map(p => [p.lon, p.lat]), mid = g[Math.floor(g.length/2)];
+    if (t.amenity === 'parking_space') add('LineString', g, {t:'bay'});
+    else if (t.amenity === 'parking' && g.length > 3) {
+      add('Polygon', [g], {t:'lot'});
+      mark([g.reduce((s,p) => s+p[0], 0)/g.length, g.reduce((s,p) => s+p[1], 0)/g.length], 'park');
+    }
+    if (t.footway === 'crossing') add('LineString', g, {t:'zebra'});
+    if (!t.highway) continue;
+    const speed = parseInt(t.maxspeed, 10);
+    if (speed) {
+      if (!map.hasImage('had'+speed)) sign('had'+speed, '#fff', '#d21f26', String(speed), '#111', true);
+      mark(mid, 'had'+speed);
+    }
+    for (const [side, dir] of [['left',-1], ['right',1]]) {
+      const v = [side, 'both'].map(k => t['parking:'+k] || t['parking:lane:'+k]).find(Boolean);
+      if (/lane|street_side|on_kerb|parallel|diagonal|perpendicular/.test(v || ''))
+        add('LineString', g, {t:'side', off: dir * ((widths[t.highway] || 5) / 2 - 1.1)});
+    }
+  }
+  return out;
+}
+setInterval(loadOSM, 3000);
+
 map.on('load', () => {
   addBuildings();
   roads = map.getStyle().layers.filter(l => l.type === 'line' && l['source-layer'] === 'transportation'
     && !/tunnel|rail|path|pedestrian/.test(l.id)).map(l => l.id);
+  addRoads();
   map.addLayer({id:'hit', type:'fill', source:'openmaptiles', 'source-layer':'building',
     filter: ['==', ['coalesce', ['get','render_min_height'], 0], 0],
     paint:{'fill-opacity': 0.01}});
@@ -278,20 +434,7 @@ area.onpointermove = e => {
 area.oncontextmenu = e => e.preventDefault();
 $('zin').onclick = () => zoomBy(0.4);
 $('zout').onclick = () => zoomBy(-0.4);
-$('reset').onclick = () => { setFree(false); cam.yaw = 0; cam.pitch = 68; cam.zoom = 18.8; };
-$('free').onclick = () => setFree(!free);
+$('res
 
-for (const id in key) {
-  const el = $(id);
-  const set = on => { key[id] = on; el.classList.toggle('on', on); };
-  el.onpointerdown = e => { el.setPointerCapture(e.pointerId); set(true); };
-  el.onpointerup = el.onpointercancel = el.onlostpointercapture = () => set(false);
-  el.oncontextmenu = e => e.preventDefault();
-}
-const keys = {ArrowLeft:'L', ArrowRight:'R', ArrowUp:'G', ArrowDown:'B'};
-onkeydown = e => { if (keys[e.key]) { key[keys[e.key]] = true; e.preventDefault(); } };
-onkeyup = e => { if (keys[e.key]) key[keys[e.key]] = false; };
-$('go').onchange = e => { pos = e.target.value.split(',').map(Number); spawn(); e.target.blur(); };
-</script>
-</body>
-</html>
+
+  
