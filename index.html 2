@@ -1,0 +1,224 @@
+<!DOCTYPE html>
+<html lang="ms">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no,viewport-fit=cover">
+<title>Pusing Lumpur</title>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/maplibre-gl@4.7.1/dist/maplibre-gl.css">
+<script src="https://cdn.jsdelivr.net/npm/maplibre-gl@4.7.1/dist/maplibre-gl.js"></script>
+<style>
+html,body,#map{margin:0;height:100%;overflow:hidden;font-family:system-ui,sans-serif}
+body{touch-action:none;user-select:none;-webkit-user-select:none}
+.ui{position:fixed;z-index:2;background:#10365ce6;color:#fff;border:2px solid #fff;border-radius:14px;font:700 16px system-ui}
+button.ui{width:72px;height:72px;font-size:28px;bottom:calc(36px + env(safe-area-inset-bottom));touch-action:none}
+button.ui.on{background:#f2b705;color:#10365c}
+#L{left:14px}#R{left:98px}#B{right:98px}#G{right:14px}
+#speed{top:calc(10px + env(safe-area-inset-top));left:10px;padding:8px 14px}
+#go{top:calc(10px + env(safe-area-inset-top));right:10px;padding:8px}
+#msg{top:45%;left:50%;transform:translate(-50%,-50%);padding:12px 18px;white-space:nowrap}
+</style>
+</head>
+<body>
+<div id="map"></div>
+<div id="speed" class="ui">0 km/j</div>
+<select id="go" class="ui">
+  <option value="101.7118,3.1588">KLCC</option>
+  <option value="101.6958,3.1486">Dataran Merdeka</option>
+  <option value="101.7113,3.1468">Bukit Bintang</option>
+  <option value="101.6869,3.1343">KL Sentral</option>
+</select>
+<div id="msg" class="ui">Memuatkan peta…</div>
+<button id="L" class="ui">◀</button><button id="R" class="ui">▶</button>
+<button id="B" class="ui">▼</button><button id="G" class="ui">▲</button>
+<script>
+const $ = id => document.getElementById(id);
+let pos = [101.7118, 3.1588], heading = 90, v = 0, ready = false, last = 0;
+const key = {L:false, R:false, G:false, B:false};
+
+const map = new maplibregl.Map({
+  container: 'map', style: 'https://tiles.openfreemap.org/styles/liberty',
+  center: pos, zoom: 18.8, pitch: 68, maxPitch: 75, bearing: heading,
+  interactive: false, pixelRatio: Math.min(devicePixelRatio, 1.5)
+});
+
+// Tukar meter (ke depan, ke kanan) kepada koordinat
+function offset(f, r) {
+  const h = heading * Math.PI / 180;
+  const x = f * Math.sin(h) + r * Math.cos(h);
+  const y = f * Math.cos(h) - r * Math.sin(h);
+  return [pos[0] + x / (111320 * Math.cos(pos[1] * Math.PI / 180)), pos[1] + y / 110574];
+}
+
+// Kereta 3D dibina daripada kotak
+function box(f1, f2, w, base, top, color) {
+  const p = [offset(f1,-w), offset(f2,-w), offset(f2,w), offset(f1,w), offset(f1,-w)];
+  return {type:'Feature', properties:{base, top, color}, geometry:{type:'Polygon', coordinates:[p]}};
+}
+function car() {
+  return {type:'FeatureCollection', features:[
+    box(-2.2, 2.2, 0.95, 0.3, 1.0, '#e0282e'),
+    box(-1.3, 0.8, 0.85, 1.0, 1.6, '#17263a'),
+    box(2.2, 2.35, 0.8, 0.5, 0.8, '#fff3a0')
+  ]};
+}
+
+// Letak kereta di atas jalan yang paling dekat
+function snapToRoad() {
+  const ok = ['trunk','primary','secondary','tertiary','minor'];
+  const k = Math.cos(pos[1] * Math.PI / 180);
+  let best = Infinity, spot, dir;
+  for (const f of map.querySourceFeatures('openmaptiles', {sourceLayer:'transportation'})) {
+    if (!ok.includes(f.properties.class) || f.properties.brunnel) continue;
+    const g = f.geometry;
+    const lines = g.type === 'LineString' ? [g.coordinates] : g.type === 'MultiLineString' ? g.coordinates : [];
+    for (const line of lines) for (let i = 0; i < line.length - 1; i++) {
+      const a = line[i], b = line[i+1];
+      const m = [(a[0]+b[0])/2, (a[1]+b[1])/2];
+      const d = Math.hypot((m[0]-pos[0])*k, m[1]-pos[1]);
+      if (d < best) { best = d; spot = m; dir = Math.atan2((b[0]-a[0])*k, b[1]-a[1]) * 180 / Math.PI; }
+    }
+  }
+  if (spot) { pos = spot; heading = dir; }
+}
+
+function hit(p) {
+  return map.queryRenderedFeatures(map.project(p), {layers:['hit']}).length > 0;
+}
+
+function draw() {
+  map.jumpTo({center: pos, bearing: heading, padding: {top: innerHeight * 0.3}});
+  map.getSource('car').setData(car());
+}
+
+function spawn() {
+  ready = false; v = 0;
+  $('msg').hidden = false;
+  map.jumpTo({center: pos, padding: {top: 0}});
+  map.once('idle', () => { snapToRoad(); draw(); ready = true; $('msg').hidden = true; });
+  map.triggerRepaint();
+}
+
+// ===== Grafik bangunan =====
+function tex(w, h, paint) {
+  const c = document.createElement('canvas'); c.width = w; c.height = h;
+  const g = c.getContext('2d');
+  paint((col, x, y, W, H) => { g.fillStyle = col; g.fillRect(x, y, W, H); });
+  return g.getImageData(0, 0, w, h);
+}
+
+// Dinding: 4 tingkat x 4 tingkap
+function wall(bg, frame, glass, type) {
+  return tex(128, 128, r => {
+    r(bg, 0, 0, 128, 128);
+    for (let y = 0; y < 128; y += 32) {
+      if (type === 'pejabat') { r(frame,0,y+7,128,20); r(glass,0,y+9,128,16); }
+      for (let x = 0; x < 128; x += 32) {
+        if (type === 'kaca') { r(glass,x+2,y+2,28,28); r('#ffffff44',x+5,y+4,6,24); }
+        else if (type === 'pejabat') r(bg, x, y+7, 3, 20);
+        else {
+          r(frame,x+7,y+6,18,20); r(glass,x+9,y+8,14,16);
+          r(frame,x+15,y+8,2,16); r('#ffffff55',x+10,y+9,4,6);
+          if (type === 'balkoni') { r('#eee6d8',x+3,y+23,26,3); for (let i=4;i<29;i+=5) r('#eee6d8',x+i,y+23,2,8); }
+        }
+      }
+      r('#00000030', 0, y+30, 128, 2);          // garisan lantai
+    }
+  });
+}
+
+// Tingkat bawah: cermin kedai, pintu, bumbung awning
+function ground(bg, a, b) {
+  return tex(64, 32, r => {
+    r(bg,0,0,64,32);
+    for (let x = 0; x < 64; x += 8) r(x % 16 ? b : a, x, 3, 8, 7);   // awning
+    r('#2b2b2b',3,12,34,17); r('#8fd3e8',5,14,14,13); r('#8fd3e8',21,14,14,13);
+    r('#4a2c1a',43,11,15,21); r('#a9dcea',46,14,9,9); r('#f2c14e',53,24,2,2);
+    r('#777',0,30,42,2);
+  });
+}
+
+function addBuildings() {
+  const img = {
+    w0: wall('#f1dfb5','#7a4a2a','#3d6f8e'),
+    w1: wall('#c9735a','#f4ead9','#2f4f66','balkoni'),
+    w2: wall('#dfe6e0','#5d7d74','#35677a','pejabat'),
+    w3: wall('#9fb6c4','#9fb6c4','#2d6c93','kaca'),
+    g0: ground('#e8d3a8','#c8342b','#fff4dc'),
+    g1: ground('#b9c4c9','#14716a','#e6f2ef')
+  };
+  for (const n in img) map.addImage(n, img[n], {pixelRatio: 2});
+  ['building', 'building-3d'].forEach(id => map.getLayer(id) && map.removeLayer(id));
+
+  const h = ['coalesce', ['get','render_height'], 8];
+  const low = ['coalesce', ['get','render_min_height'], 0];
+  const odd = ['==', ['%', ['to-number', ['id'], 0], 2], 1];
+  const pick = (a, b) => ['case', odd, b, a];
+  const before = (map.getStyle().layers.find(l => l.type === 'symbol') || {}).id;
+  const add = (id, filter, paint) => map.addLayer({id, type:'fill-extrusion', source:'openmaptiles',
+    'source-layer':'building', minzoom:15, filter, paint}, before);
+  const show = ['!=', ['get','hide_3d'], true];
+
+  add('dinding', show, {
+    'fill-extrusion-pattern': ['step', h, pick('w0','w1'), 15, pick('w1','w2'), 45, pick('w2','w3')],
+    'fill-extrusion-base': ['case', ['>', low, 0], low, ['min', 4, h]],
+    'fill-extrusion-height': h});
+  add('pintu', ['all', show, ['==', low, 0]], {
+    'fill-extrusion-pattern': ['step', h, 'g0', 15, 'g1'],
+    'fill-extrusion-height': ['min', 4, h]});
+  // Bumbung & birai: guna warna OSM jika ada
+  add('bumbung', show, {
+    'fill-extrusion-color': ['to-color', ['get','colour'],
+      ['step', h, pick('#a8452f','#8b5a44'), 15, pick('#d8d2c4','#b9a58c'), 45, '#56707f']],
+    'fill-extrusion-base': h,
+    'fill-extrusion-height': ['+', h, 0.8]});
+  map.setLight({anchor:'map', position:[1.5, 210, 35], intensity:0.35});
+}
+
+map.on('load', () => {
+  addBuildings();
+  map.addLayer({id:'hit', type:'fill', source:'openmaptiles', 'source-layer':'building',
+    paint:{'fill-opacity': 0.01}});
+  map.addSource('car', {type:'geojson', data: car()});
+  map.addLayer({id:'car', type:'fill-extrusion', source:'car', paint:{
+    'fill-extrusion-color':['get','color'],
+    'fill-extrusion-base':['get','base'],
+    'fill-extrusion-height':['get','top']}});
+  spawn();
+  requestAnimationFrame(loop);
+});
+
+function loop(t) {
+  const dt = Math.min((t - last) / 1000, 0.05); last = t;
+  if (ready) {
+    if (key.G) v += 9 * dt;                       // minyak
+    if (key.B) v -= (v > 0 ? 20 : 5) * dt;        // brek / undur
+    if (!key.G && !key.B) v *= 1 - 0.8 * dt;      // geseran
+    v = Math.max(-6, Math.min(33, v));            // had ~120 km/j
+    const steer = (key.R ? 1 : 0) - (key.L ? 1 : 0);
+    const turn = steer * Math.min(Math.abs(v) / 6, 1) * 60 * Math.sign(v) * dt;
+    heading = (heading + turn + 360) % 360;
+    if (Math.abs(v) > 0.1) {
+      const d = v * dt, nose = v > 0 ? 2.4 : -2.4;
+      if (hit(offset(nose + d, 0)) && !hit(offset(nose, 0))) v = -v * 0.25;  // langgar
+      else pos = offset(d, 0);
+    }
+    draw();
+    $('speed').textContent = Math.round(Math.abs(v) * 3.6) + ' km/j';
+  }
+  requestAnimationFrame(loop);
+}
+
+for (const id in key) {
+  const el = $(id);
+  const set = on => { key[id] = on; el.classList.toggle('on', on); };
+  el.onpointerdown = e => { el.setPointerCapture(e.pointerId); set(true); };
+  el.onpointerup = el.onpointercancel = el.onlostpointercapture = () => set(false);
+  el.oncontextmenu = e => e.preventDefault();
+}
+const keys = {ArrowLeft:'L', ArrowRight:'R', ArrowUp:'G', ArrowDown:'B'};
+onkeydown = e => { if (keys[e.key]) { key[keys[e.key]] = true; e.preventDefault(); } };
+onkeyup = e => { if (keys[e.key]) key[keys[e.key]] = false; };
+$('go').onchange = e => { pos = e.target.value.split(',').map(Number); spawn(); e.target.blur(); };
+</script>
+</body>
+</html>
